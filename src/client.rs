@@ -87,6 +87,13 @@ impl<C: HttpClientAdapter> Client<C> {
 	}
 
 	/// Return the site-local dates of the first and last reported energy readings.
+	///
+	/// Per the [SolarEdge migration guide], the all-history `TOTAL` response's
+	/// period bounds are the availability dates when the first value is present.
+	/// An empty list or a null first value indicates no data and the bounds echo
+	/// the request.
+	///
+	/// [SolarEdge migration guide]: https://api-docs.solaredge.com/docs/developer-platform/mxj41549n0nxk-migrating-from-v1-to-v2
 	pub async fn site_data_period(&self, site_id: u64) -> Result<Option<site::DataPeriod>, Error<C::Error>> {
 		let range = DateTimeRange {
 			from: Timestamp::from_second(946_684_800)
