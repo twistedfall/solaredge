@@ -2,4 +2,5 @@
 Cargo.lock
 /README.tpl
 /logs
+/.env
 /*.pdf
