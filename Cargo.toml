@@ -1,6 +1,6 @@
 [package]
 name = "solaredge"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.85.0"
 description = "SolarEdge API client"
@@ -10,25 +10,21 @@ authors = ["Pro <twisted.fall@gmail.com>"]
 license = "LGPL-3.0"
 documentation = "https://docs.rs/solaredge"
 repository = "https://github.com/twistedfall/solaredge"
-exclude = ["/.github", "/tools", ".gitignore", "release.toml", "rustfmt.toml"]
+exclude = ["/.github", "/.env", "/tools", ".gitignore", "release.toml", "rustfmt.toml", "MIGRATION_V2.md", "SOLAREDGE_V1_TO_V2_GUIDE.md"]
 
 [badges]
 maintenance = { status = "passively-maintained" }
 
 [dependencies]
 http-adapter = "0.3"
-jiff = { version = "1", default-features = false }
-log = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
 percent-encoding = { version = "2", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_repr = "0.1"
 serde_urlencoded = "0.7"
-serde_variant = "0.1"
 url = { version = "2", default-features = false }
 
 [dev-dependencies]
 async-trait = "0.1"
-env_logger = "0.11"
 http-adapter-reqwest = "0.4"
 tokio = { version = "1", default-features = false, features = ["macros"] }

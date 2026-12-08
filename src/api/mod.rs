@@ -1,87 +1,31 @@
-use jiff::civil::{Date, DateTime};
-use serde::de::Error as _;
-use serde::ser::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_variant::to_variant_name;
-
 pub mod enums;
 pub mod request;
 pub mod response;
 
-fn serialize_comma_slice<T: Serialize, S: Serializer>(slice: &[T], ser: S) -> Result<S::Ok, S::Error> {
-	let mut res = String::new();
-	let mut first = true;
-	for v in slice {
-		if !first {
-			res.push(',');
-		}
-		res.push_str(to_variant_name(v).map_err(|s| S::Error::custom(s.to_string()))?);
-		if first {
-			first = false;
-		}
-	}
-	ser.serialize_str(&res)
-}
+mod datetime {
+	use jiff::fmt::temporal::Pieces;
+	use jiff::{Timestamp, ZonedDateTime};
+	use serde::{Deserialize, Deserializer, Serializer, de};
 
-fn serialize_comma_slice_opt<T: Serialize, S: Serializer>(slice: &Option<&[T]>, ser: S) -> Result<S::Ok, S::Error> {
-	if let Some(slice) = slice {
-		serialize_comma_slice(slice, ser)
-	} else {
-		ser.serialize_none()
-	}
-}
-
-const DATE_FORMAT: &str = "%Y-%m-%d";
-const DATETIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
-
-fn str_to_datetime(s: &str) -> Result<DateTime, jiff::Error> {
-	DateTime::strptime(DATETIME_FORMAT, s).or_else(|_| Date::strptime(DATE_FORMAT, s).map(|date| date.at(0, 0, 0, 0)))
-}
-
-struct DateTimeSerde;
-
-impl DateTimeSerde {
-	fn serialize<S: Serializer>(d: &DateTime, ser: S) -> Result<S::Ok, S::Error> {
-		d.strftime(DATETIME_FORMAT).to_string().serialize(ser)
+	pub fn serialize<S: Serializer>(value: &ZonedDateTime, serializer: S) -> Result<S::Ok, S::Error> {
+		serializer.collect_str(&value.timestamp().display_with_offset(value.offset()))
 	}
 
-	fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<DateTime, D::Error> {
-		let s = String::deserialize(d)?;
-		str_to_datetime(&s).map_err(|e| D::Error::custom(format!("DateTime parse error, input: {s}, error: {e}")))
-	}
-}
-
-struct DateTimeSerdeOpt;
-
-impl DateTimeSerdeOpt {
-	#[allow(unused)]
-	fn serialize<S: Serializer>(d: &Option<DateTime>, ser: S) -> Result<S::Ok, S::Error> {
-		if let Some(d) = d {
-			DateTimeSerde::serialize(d, ser)
-		} else {
-			ser.serialize_none()
-		}
+	pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ZonedDateTime, D::Error> {
+		parse(&String::deserialize(deserializer)?).map_err(de::Error::custom)
 	}
 
-	fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Option<DateTime>, D::Error> {
-		Ok(match Option::<String>::deserialize(d)? {
-			None => None,
-			Some(s) => {
-				Some(str_to_datetime(&s).map_err(|e| D::Error::custom(format!("DateTime parse error, input: {s}, error: {e}")))?)
-			}
-		})
-	}
-}
-
-struct DateSerde;
-
-impl DateSerde {
-	fn serialize<S: Serializer>(d: &Date, ser: S) -> Result<S::Ok, S::Error> {
-		d.strftime(DATE_FORMAT).to_string().serialize(ser)
+	pub fn deserialize_optional<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ZonedDateTime>, D::Error> {
+		Option::<String>::deserialize(deserializer)?
+			.map(|value| parse(&value))
+			.transpose()
+			.map_err(de::Error::custom)
 	}
 
-	fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Date, D::Error> {
-		let s = String::deserialize(d)?;
-		Date::strptime(DATE_FORMAT, &s).map_err(|e| D::Error::custom(format!("Date parse error, input: {s}, error: {e}")))
+	fn parse(value: &str) -> Result<ZonedDateTime, &'static str> {
+		let pieces = Pieces::parse(value).map_err(|_| "invalid ISO 8601 timestamp")?;
+		let offset = pieces.to_numeric_offset().ok_or("timestamp requires an offset")?;
+		let timestamp = value.parse::<Timestamp>().map_err(|_| "invalid ISO 8601 timestamp")?;
+		Ok(timestamp.to_zoned_datetime(offset.to_time_zone()))
 	}
 }

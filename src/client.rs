@@ -1,453 +1,303 @@
 use std::fmt;
-use std::fmt::Write;
 
-use http_adapter::http::header::CONTENT_TYPE;
-use http_adapter::{HttpClientAdapter, Request, Response};
-use log::trace;
+use http_adapter::HttpClientAdapter;
+use http_adapter::http::header::{AUTHORIZATION, HeaderValue};
+use http_adapter::http::{Method, Request};
+use jiff::{Timestamp, tz::TimeZone};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use url::Url;
 
-use crate::Error;
-use crate::api::request;
-use crate::response::{equipment, site};
+use crate::api::enums::{DeviceType, MeterType, Resolution, SystemUnits};
+use crate::api::request::{DateTimeRange, InverterStatusQuery, SiteEnergy, SitePower, SitesList, TelemetryQuery};
+use crate::response::{Measurements, equipment, site};
+use crate::{ApiError, Error};
 
-/// Client for accessing SolarEdge API
-///
-/// To be able to use it, you'll need to request the API key from the Admin panel of your SolarEdge
-/// installation. Then create it like this:
-/// ```
-/// # // Dummy implementation for doctests only, do not use as a reference, use crate `http-adapter-reqwest` instead
-/// # mod http_adapter_reqwest {
-/// #    #[derive(Default)]
-/// #    pub struct ReqwestAdapter;
-/// #    #[async_trait::async_trait]
-/// #    impl http_adapter::HttpClientAdapter for ReqwestAdapter {
-/// #       type Error = String;
-/// #       async fn execute(&self, request: http_adapter::Request<Vec<u8>>) -> Result<http_adapter::Response<Vec<u8>>, Self::Error> { Ok(http_adapter::Response::new(vec![])) }
-/// #    }
-/// # }
-/// let client = solaredge::Client::<http_adapter_reqwest::ReqwestAdapter>::new("API_KEY");
-/// ```
+pub(crate) const BASE_URL: &str = "https://monitoringapi.solaredge.com/v2/";
+
+#[derive(Clone)]
+pub enum Credentials {
+	/// Application API key for Fleet Access.
+	FleetKey(String),
+	/// OAuth access token for a single authorized site.
+	SiteBearer(String),
+}
+
+/// Asynchronous SolarEdge Monitoring V2 client.
+#[derive(Clone)]
 pub struct Client<C> {
 	client: C,
-	base_url: Url,
-	api_key: String,
-}
-
-impl<C: HttpClientAdapter> Client<C> {
-	/// Construct a new client using an HTTP client implementation that has [HttpClientAdapter::default()]
-	///
-	/// # Example
-	/// ```
-	/// # // Dummy implementation for doctests only, do not use as a reference, use `http-adapter-reqwest` crate instead
-	/// # mod http_adapter_reqwest {
-	/// #    #[derive(Default)]
-	/// #    pub struct ReqwestAdapter;
-	/// #    #[async_trait::async_trait]
-	/// #    impl http_adapter::HttpClientAdapter for ReqwestAdapter {
-	/// #       type Error = String;
-	/// #       async fn execute(&self, request: http_adapter::Request<Vec<u8>>) -> Result<http_adapter::Response<Vec<u8>>, Self::Error> { Ok(http_adapter::Response::new(vec![])) }
-	/// #    }
-	/// # }
-	/// let client = solaredge::Client::<http_adapter_reqwest::ReqwestAdapter>::new("API_KEY");
-	/// ```
-	pub fn new(api_key: impl Into<String>) -> Self
-	where
-		C: Default,
-	{
-		Self::new_with_client(C::default(), api_key)
-	}
-
-	/// Construct a new client using a passed [HttpClientAdapter] implementation
-	///
-	/// # Example
-	/// ```
-	/// # // Dummy implementation for doctests only, do not use as a reference, use `http-adapter-reqwest` crate instead
-	/// # mod http_adapter_reqwest {
-	/// #    #[derive(Default)]
-	/// #    pub struct ReqwestAdapter;
-	/// #    #[async_trait::async_trait]
-	/// #    impl http_adapter::HttpClientAdapter for ReqwestAdapter {
-	/// #       type Error = String;
-	/// #       async fn execute(&self, request: http_adapter::Request<Vec<u8>>) -> Result<http_adapter::Response<Vec<u8>>, Self::Error> { Ok(http_adapter::Response::new(vec![])) }
-	/// #    }
-	/// # }
-	/// let client = solaredge::Client::new_with_client(http_adapter_reqwest::ReqwestAdapter::default(), "API_KEY");
-	/// ```
-	pub fn new_with_client(client: C, api_key: impl Into<String>) -> Self {
-		Self {
-			client,
-			base_url: Url::parse("https://monitoringapi.solaredge.com").expect("Static URL parsing failed"),
-			api_key: api_key.into(),
-		}
-	}
-
-	/// Returns a list of sites related to the given token, which is the account api_key
-	pub async fn sites_list(&self, params: &request::SitesList<'_>) -> Result<Vec<site::Details>, Error<C::Error>> {
-		self
-			.fetch_json::<site::ListTop>("/sites/list.json", params)
-			.await
-			.map(|res| res.sites.list)
-	}
-
-	/// Displays the site details, such as name, location, status, etc.
-	pub async fn site_details(&self, site_id: u64) -> Result<site::Details, Error<C::Error>> {
-		self
-			.fetch_json::<site::DetailsTop>(&format!("/site/{site_id}/details.json"), ())
-			.await
-			.map(|res| res.details)
-	}
-
-	/// Return the energy production start and end dates of the site.
-	pub async fn site_data_period(&self, site_id: u64) -> Result<site::DataPeriod, Error<C::Error>> {
-		self
-			.fetch_json::<site::DataPeriodTop>(&format!("/site/{site_id}/dataPeriod.json"), ())
-			.await
-			.map(|res| res.data_period)
-	}
-
-	/// Return the energy production start and end dates of the multiple sites.
-	///
-	/// Note that if the list contains site IDs for which the user has no permission to view, the system will generate a
-	/// 403 Forbidden error with a proper description.
-	pub async fn site_data_period_bulk(&self, site_ids: &[u64]) -> Result<Vec<site::SiteDataPeriod>, Error<C::Error>> {
-		let site_ids_str = Self::join_site_ids(site_ids);
-		self
-			.fetch_json::<site::DataPeriodBulkTop>(&format!("/sites/{site_ids_str}/dataPeriod.json"), ())
-			.await
-			.map(|res| res.date_period_list.list)
-	}
-
-	/// Return the energy production start and end dates of the site.
-	///
-	/// Note: this API returns the same energy measurements that appear in the Site Dashboard.
-	///
-	/// Usage limitation: This API is limited to one year when using timeUnit=DAY (i.e., daily resolution) and to one
-	/// month when using timeUnit=QUARTER_OF_AN_HOUR or timeUnit=HOUR. This means that the period between endTime and
-	/// startTime should not exceed one year or one month respectively. If the period is longer, the system will
-	/// generate error 403 with proper description.
-	pub async fn site_energy(&self, site_id: u64, params: &request::SiteEnergy) -> Result<site::Energy, Error<C::Error>> {
-		self
-			.fetch_json::<site::EnergyTop>(&format!("/site/{site_id}/energy.json"), params)
-			.await
-			.map(|res| res.energy)
-	}
-
-	/// Return the energy production start and end dates of the multiple sites.
-	///
-	/// Note that if the list contains site IDs for which the user has no permission to view, the system will generate a
-	/// 403 Forbidden error with a proper description.
-	pub async fn site_energy_bulk(
-		&self,
-		site_ids: &[u64],
-		params: &request::SiteEnergy,
-	) -> Result<site::EnergyBulkList, Error<C::Error>> {
-		let site_ids_str = Self::join_site_ids(site_ids);
-		self
-			.fetch_json::<site::EnergyBulkTop>(&format!("/sites/{site_ids_str}/energy.json"), params)
-			.await
-			.map(|res| res.sites_energy)
-	}
-
-	/// Return the site total energy produced for a given period.
-	///
-	/// Note: This API only returns on-grid energy for the requested period. In sites with storage/backup, this may mean
-	/// that results can differ from what appears in the Site Dashboard. Use the regular Site Energy API to obtain
-	/// results that match the Site Dashboard calculation.
-	///
-	/// Usage limitation: This API is limited to one year when using timeUnit=DAY (i.e., daily resolution). This means
-	/// that the period between endTime and startTime should not exceed one year). If the period is longer, the system
-	/// will generate error 403 with proper description
-	pub async fn site_time_frame_energy(
-		&self,
-		site_id: u64,
-		params: &request::SiteTotalEnergy,
-	) -> Result<site::TimeframeEnergy, Error<C::Error>> {
-		self
-			.fetch_json::<site::TimeframeEnergyTop>(&format!("/site/{site_id}/timeFrameEnergy.json"), params)
-			.await
-			.map(|res| res.timeframe_energy)
-	}
-
-	/// Return the multiple sites total energy produced for a given period.
-	///
-	/// Note that if the list contains site IDs for which the user has no permission to view, the system will generate a
-	/// 403 Forbidden error with a proper description.
-	pub async fn site_time_frame_energy_bulk(
-		&self,
-		site_ids: &[u64],
-		params: &request::SiteTotalEnergy,
-	) -> Result<Vec<site::SiteTimeframeEnergy>, Error<C::Error>> {
-		let site_ids_str = Self::join_site_ids(site_ids);
-		self
-			.fetch_json::<site::TimeframeEnergyBulkTop>(&format!("/sites/{site_ids_str}/timeFrameEnergy.json"), params)
-			.await
-			.map(|res| res.timeframe_energy_list.list)
-	}
-
-	/// Return the site power measurements in 15 minutes resolution.
-	///
-	/// Usage limitation: This API is limited to one-month period. This means that the period between endTime and
-	/// startTime should not exceed one month. If the period is longer, the system will generate error 403 with proper
-	/// description.
-	pub async fn site_power(&self, site_id: u64, params: &request::DateTimeRange) -> Result<site::Power, Error<C::Error>> {
-		self
-			.fetch_json::<site::PowerTop>(&format!("/site/{site_id}/power.json"), params)
-			.await
-			.map(|res| res.power)
-	}
-
-	/// Return the multiple sites power measurements in 15 minutes resolution.
-	///
-	/// Note that if the list contains site IDs for which the user has no permission to view, the system will generate a
-	/// 403 Forbidden error with a proper description.
-	pub async fn site_power_bulk(
-		&self,
-		site_ids: &[u64],
-		params: &request::DateTimeRange,
-	) -> Result<site::PowerValueList, Error<C::Error>> {
-		let site_ids_str = Self::join_site_ids(site_ids);
-		self
-			.fetch_json::<site::PowerBulkTop>(&format!("/sites/{site_ids_str}/power.json"), params)
-			.await
-			.map(|res| res.power_date_values_list)
-	}
-
-	/// Display the site overview data.
-	pub async fn site_overview(&self, site_id: u64) -> Result<site::Overview, Error<C::Error>> {
-		self
-			.fetch_json::<site::OverviewTop>(&format!("/site/{site_id}/overview.json"), ())
-			.await
-			.map(|res| res.overview)
-	}
-
-	/// Display the multiple sites overview data.
-	///
-	/// Note that if the list contains site IDs for which the user has no permission to view, the system will generate a
-	/// 403 Forbidden error with a proper description.
-	pub async fn site_overview_bulk(&self, site_ids: &[u64]) -> Result<Vec<site::SiteOverview>, Error<C::Error>> {
-		let site_ids_str = Self::join_site_ids(site_ids);
-		self
-			.fetch_json::<site::OverviewBulkTop>(&format!("/sites/{site_ids_str}/overview.json"), ())
-			.await
-			.map(|res| res.sites_overviews.list)
-	}
-
-	/// Detailed site power measurements from meters such as consumption, export (feed-in), import (purchase), etc.
-	///
-	/// Note: Calculated meter readings (also referred to as "virtual meters"), such as self-consumption, are calculated
-	/// using the data measured by the meter and the inverters.
-	///
-	/// Usage limitation: This API is limited to one-month period. This means that the period between endTime and
-	/// startTime should not exceed one month. If the period is longer, the system will generate error 403 with proper
-	/// description.
-	pub async fn site_power_details(
-		&self,
-		site_id: u64,
-		params: &request::SitePowerDetails<'_>,
-	) -> Result<site::PowerDetails, Error<C::Error>> {
-		self
-			.fetch_json::<site::PowerDetailsTop>(&format!("/site/{site_id}/powerDetails.json"), params)
-			.await
-			.map(|res| res.power_details)
-	}
-
-	/// Detailed site energy measurements from meters such as consumption, export (feed-in), import (purchase), etc.
-	///
-	/// Note: Calculated meter readings (also referred to as "virtual meters"), such as self-consumption, are calculated
-	/// using the data measured by the meter and the inverters.
-	///
-	/// Usage limitation: This API is limited to:
-	/// * A year when using daily resolution (timeUnit=DAY)
-	/// * A month when using hourly resolution or higher (timeUnit=QUARTER_OF_AN_HOUR or timeUnit=HOUR)
-	/// * Lower resolutions (weekly, monthly, yearly) have no period limitation
-	///
-	/// In case the requested resolution is not allowed for the requested period, error 403 with proper description will
-	/// be returned.
-	pub async fn site_energy_details(
-		&self,
-		site_id: u64,
-		params: &request::MetersDateTimeRange<'_>,
-	) -> Result<site::EnergyDetails, Error<C::Error>> {
-		self
-			.fetch_json::<site::EnergyDetailsTop>(&format!("/site/{site_id}/energyDetails.json"), params)
-			.await
-			.map(|res| res.energy_details)
-	}
-
-	/// Retrieves the current power flow between all elements of the site including PV array, storage (battery), loads (consumption) and grid.
-	///
-	/// Note: Applies when export, import and consumption can be measured.
-	pub async fn site_current_power_flow(&self, site_id: u64) -> Result<site::CurrentPowerFlow, Error<C::Error>> {
-		self
-			.fetch_json::<site::CurrentPowerFlowTop>(&format!("/site/{site_id}/currentPowerFlow.json"), ())
-			.await
-			.map(|res| res.site_current_power_flow)
-	}
-
-	/// Get detailed storage information from batteries: the state of energy, power and lifetime energy.
-	///
-	/// Note: Applicable to systems with batteries.
-	///
-	/// Usage limitation: This API is limited to one-week period. Specifying a period that is longer than 7 days will
-	/// generate error 403 with proper description.
-	///
-	/// Disclaimers:
-	/// 1. As LG battery does not provide lifetime charge/discharge data, the monitoring system aggregates the delta
-	///    charge/discharge values. In cases where telemetries containing delta energy values are lost or not sent, the
-	///    calculated lifetime energy values will be incomplete. Values provided are not revenue grade.
-	/// 2. AC coupling is not supported with 3rd party inverters.
-	pub async fn site_storage_data(
-		&self,
-		site_id: u64,
-		params: &request::SiteStorageData<'_>,
-	) -> Result<Vec<site::StorageBattery>, Error<C::Error>> {
-		self
-			.fetch_json::<site::StorageDataTop>(&format!("/site/{site_id}/storageData.json"), params)
-			.await
-			.map(|res| res.storage_data.list)
-	}
-
-	/// Returns all environmental benefits based on site energy production: CO2 emissions saved, equivalent trees
-	/// planted, and light bulbs powered for a day.
-	pub async fn site_env_benefits(
-		&self,
-		site_id: u64,
-		params: &request::SiteEnvBenefits,
-	) -> Result<site::EnvBenefits, Error<C::Error>> {
-		self
-			.fetch_json::<site::EnvBenefitsTop>(&format!("/site/{site_id}/envBenefits.json"), params)
-			.await
-			.map(|res| res.env_benefits)
-	}
-
-	/// Return the inventory of SolarEdge equipment in the site, including inverters/SMIs, batteries, meters, gateways
-	/// and sensors.
-	pub async fn site_inventory(&self, site_id: u64) -> Result<site::Inventory, Error<C::Error>> {
-		self
-			.fetch_json::<site::InventoryTop>(&format!("/site/{site_id}/inventory.json"), ())
-			.await
-			.map(|res| res.inventory)
-	}
-
-	/// Returns for each meter on site its lifetime energy reading, metadata and the device to which it’s connected to.
-	pub async fn site_meters(
-		&self,
-		site_id: u64,
-		params: &request::MetersDateTimeRange<'_>,
-	) -> Result<site::Meters, Error<C::Error>> {
-		self
-			.fetch_json::<site::MetersTop>(&format!("/site/{site_id}/meters.json"), params)
-			.await
-			.map(|res| res.meter_energy_details)
-	}
-
-	/// Return a list of inverters/SMIs in the specific site.
-	pub async fn equipment_list(&self, site_id: u64) -> Result<Vec<equipment::Reporter>, Error<C::Error>> {
-		self
-			.fetch_json::<equipment::ListTop>(&format!("/equipment/{site_id}/list.json"), ())
-			.await
-			.map(|res| res.reporters.list)
-	}
-
-	/// Return specific inverter data for a given timeframe.
-	///
-	/// Usage limitation: This API is limited to one-week period. This means that the period between endTime and
-	/// startTime should not exceed one week. If the period is longer, the system will generate error 403 with proper
-	/// description.
-	pub async fn equipment_data(
-		&self,
-		site_id: u64,
-		serial_number: &str,
-		params: &request::DateTimeRange,
-	) -> Result<Vec<equipment::Telemetry>, Error<C::Error>> {
-		let serial_number = utf8_percent_encode(serial_number, NON_ALPHANUMERIC);
-		self
-			.fetch_json::<equipment::DataTop>(&format!("/equipment/{site_id}/{serial_number}/data.json"), params)
-			.await
-			.map(|res| res.data.list)
-	}
-
-	fn join_site_ids(ids: &[u64]) -> String {
-		let mut out = String::with_capacity(ids.len() * 10);
-		let mut first = true;
-		for id in ids {
-			if first {
-				write!(out, "{id}").expect("Impossible");
-				first = false;
-			} else {
-				write!(out, ",{id}").expect("Impossible");
-			}
-		}
-		out
-	}
-
-	fn debug_response(res: &Response<Vec<u8>>) -> String {
-		for (name, value) in res.headers() {
-			if name == CONTENT_TYPE && value.to_str().ok().is_some_and(|v| v.contains("application/json")) {
-				return format!("{} {}", res.status(), String::from_utf8_lossy(res.body()));
-			}
-		}
-		format!("{} Length: {} bytes", res.status(), res.body().len())
-	}
-
-	async fn perform_request(&self, url_path: &str, params: impl Serialize) -> Result<Response<Vec<u8>>, Error<C::Error>> {
-		let mut url = self.base_url.join(url_path).expect("Static URL parsing failed");
-		let query = serde_urlencoded::to_string(params)?;
-		if !query.is_empty() {
-			url.set_query(Some(&query));
-		}
-		trace!("{url_path}: url (without api_key): {url}");
-		url.query_pairs_mut().append_pair("api_key", &self.api_key);
-		let req = Request::get(url.to_string()).body(vec![]).expect("Static request");
-		let out = self
-			.client
-			.execute(req)
-			.await
-			.map_err(Error::HttpRequest)?
-			.error_for_status()?;
-		trace!("{url_path}: response: {}", Self::debug_response(&out));
-		Ok(out)
-	}
-
-	async fn fetch_json<R: DeserializeOwned>(&self, url_path: &str, params: impl Serialize) -> Result<R, Error<C::Error>> {
-		Ok(serde_json::from_slice(self.perform_request(url_path, params).await?.body())?)
-	}
-}
-
-impl<C: Clone> Clone for Client<C> {
-	fn clone(&self) -> Self {
-		Self {
-			client: self.client.clone(),
-			base_url: self.base_url.clone(),
-			api_key: self.api_key.clone(),
-		}
-	}
+	credentials: Credentials,
 }
 
 impl<C: fmt::Debug> fmt::Debug for Client<C> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		f.debug_struct("Client")
-			.field("client", &self.client)
-			.field("base_url", &self.base_url)
-			.field("api_key", &"<hidden>")
-			.finish()
+		f.debug_struct("Client").field("client", &self.client).finish_non_exhaustive()
 	}
 }
 
-trait ResponseExt: Sized {
-	fn error_for_status<E>(self) -> Result<Self, Error<E>>;
+impl<C: HttpClientAdapter> Client<C> {
+	pub fn new(credentials: Credentials) -> Self
+	where
+		C: Default,
+	{
+		Self::new_with_client(C::default(), credentials)
+	}
+
+	pub fn new_with_client(client: C, credentials: Credentials) -> Self {
+		Self { client, credentials }
+	}
+
+	/// Replace the credentials after an OAuth refresh or Fleet key rotation.
+	pub fn set_credentials(&mut self, credentials: Credentials) {
+		self.credentials = credentials;
+	}
+
+	/// Return one page. Fleet Access is required.
+	pub async fn sites_list(&self, params: &SitesList<'_>) -> Result<site::SitePage, Error<C::Error>> {
+		let page: site::SiteListResponse = self.get("sites", params).await?;
+		Ok(page.sites)
+	}
+
+	pub async fn site_details(&self, site_id: u64) -> Result<site::Details, Error<C::Error>> {
+		self.get(&format!("sites/{site_id}"), ()).await
+	}
+
+	pub async fn site_energy(&self, site_id: u64, params: &SiteEnergy) -> Result<Measurements, Error<C::Error>> {
+		self.get(&format!("sites/{site_id}/energy"), params).await
+	}
+
+	pub async fn site_power(&self, site_id: u64, params: &SitePower) -> Result<Measurements, Error<C::Error>> {
+		self.get(&format!("sites/{site_id}/power"), params).await
+	}
+
+	/// Sum the energy reported for this range. See `site_lifetime_energy` for the
+	/// onboard lifetime counter.
+	pub async fn site_time_frame_energy(&self, site_id: u64, range: DateTimeRange) -> Result<Measurements, Error<C::Error>> {
+		self
+			.site_energy(
+				site_id,
+				&SiteEnergy {
+					range,
+					resolution: Some(Resolution::Total),
+					unit: None,
+				},
+			)
+			.await
+	}
+
+	/// Return the site-local dates of the first and last reported energy readings.
+	///
+	/// Per the [SolarEdge migration guide], the all-history `TOTAL` response's
+	/// period bounds are the availability dates when the first value is present.
+	/// An empty list or a null first value indicates no data and the bounds echo
+	/// the request.
+	///
+	/// [SolarEdge migration guide]: https://api-docs.solaredge.com/docs/developer-platform/mxj41549n0nxk-migrating-from-v1-to-v2
+	pub async fn site_data_period(&self, site_id: u64) -> Result<Option<site::DataPeriod>, Error<C::Error>> {
+		let range = DateTimeRange {
+			from: Timestamp::from_second(946_684_800)
+				.expect("2000-01-01")
+				.to_zoned_datetime(TimeZone::UTC),
+			to: Timestamp::now().to_zoned_datetime(TimeZone::UTC),
+		};
+		let energy = self.site_time_frame_energy(site_id, range).await?;
+		Ok(energy
+			.values
+			.first()
+			.and_then(|sample| sample.value)
+			.map(|_| site::DataPeriod {
+				start_date: energy.period.from.date(),
+				end_date: energy.period.to.date(),
+			}))
+	}
+
+	pub async fn site_lifetime_energy(&self, site_id: u64) -> Result<site::LifetimeEnergy, Error<C::Error>> {
+		self.get(&format!("sites/{site_id}/lifetime-energy"), ()).await
+	}
+
+	pub async fn site_overview(&self, site_id: u64, range: &DateTimeRange) -> Result<site::Overview, Error<C::Error>> {
+		self.get(&format!("sites/{site_id}/overview"), range).await
+	}
+
+	pub async fn site_env_benefits(&self, site_id: u64, unit: SystemUnits) -> Result<site::EnvBenefits, Error<C::Error>> {
+		self
+			.get(&format!("sites/{site_id}/environmental-benefits"), [("unit", unit)])
+			.await
+	}
+
+	/// Discover devices of the given types. An empty slice uses the server default (inverters).
+	pub async fn site_devices(&self, site_id: u64, types: &[DeviceType]) -> Result<Vec<equipment::Device>, Error<C::Error>> {
+		let params = types.iter().map(|kind| ("types", kind.as_str())).collect::<Vec<_>>();
+		self.get(&format!("sites/{site_id}/devices"), params).await
+	}
+
+	/// Read a single device, including its parent where available.
+	pub async fn site_device(&self, site_id: u64, serial: &str) -> Result<equipment::Device, Error<C::Error>> {
+		let serial = utf8_percent_encode(serial, NON_ALPHANUMERIC);
+		self.get(&format!("sites/{site_id}/devices/{serial}"), ()).await
+	}
+
+	pub async fn meter_telemetry(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		params: &TelemetryQuery,
+	) -> Result<equipment::MeterTelemetry, Error<C::Error>> {
+		self.get(&device_path(site_id, "meters", serials, "telemetry"), params).await
+	}
+
+	pub async fn storage_telemetry(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		params: &TelemetryQuery,
+	) -> Result<equipment::StorageTelemetry, Error<C::Error>> {
+		self.get(&device_path(site_id, "storage", serials, "telemetry"), params).await
+	}
+
+	pub async fn inverter_telemetry(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		params: &TelemetryQuery,
+	) -> Result<equipment::InverterTelemetry, Error<C::Error>> {
+		self
+			.get(&device_path(site_id, "inverters", serials, "telemetry"), params)
+			.await
+	}
+
+	pub async fn storage_status(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		range: &DateTimeRange,
+	) -> Result<equipment::StorageStatus, Error<C::Error>> {
+		self.get(&device_path(site_id, "storage", serials, "status"), range).await
+	}
+
+	pub async fn inverter_status(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		params: &InverterStatusQuery,
+	) -> Result<equipment::InverterStatus, Error<C::Error>> {
+		self.get(&device_path(site_id, "inverters", serials, "status"), params).await
+	}
+
+	pub async fn meter_lifetime_energy(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		range: &DateTimeRange,
+		meters: &[MeterType],
+	) -> Result<Vec<equipment::MeterLifetimeEnergy>, Error<C::Error>> {
+		#[derive(Serialize)]
+		struct Query<'a> {
+			#[serde(flatten)]
+			range: &'a DateTimeRange,
+			meters: Option<String>,
+		}
+		let query = Query {
+			range,
+			meters: (!meters.is_empty()).then(|| meters.iter().map(|meter| meter.as_str()).collect::<Vec<_>>().join(",")),
+		};
+		let response: equipment::MeterCounters = self
+			.get(&device_path(site_id, "meters", serials, "lifetime-energy"), query)
+			.await?;
+		Ok(response.meters)
+	}
+
+	pub async fn storage_lifetime_energy(
+		&self,
+		site_id: u64,
+		serials: &[&str],
+		range: &DateTimeRange,
+	) -> Result<Vec<equipment::StorageLifetimeEnergy>, Error<C::Error>> {
+		let response: equipment::StorageCounters = self
+			.get(&device_path(site_id, "storage", serials, "lifetime-energy"), range)
+			.await?;
+		Ok(response.batteries)
+	}
+
+	pub async fn inverters_lifetime_energy(
+		&self,
+		site_id: u64,
+		range: &DateTimeRange,
+	) -> Result<Vec<equipment::InverterLifetimeEnergy>, Error<C::Error>> {
+		let response: equipment::InverterCounters = self
+			.get(&device_path(site_id, "inverters", &[], "lifetime-energy"), range)
+			.await?;
+		Ok(response.inverters)
+	}
+
+	pub async fn inverter_lifetime_energy(
+		&self,
+		site_id: u64,
+		serial: &str,
+		range: &DateTimeRange,
+	) -> Result<equipment::InverterLifetimeEnergySeries, Error<C::Error>> {
+		self
+			.get(&device_path(site_id, "inverters", &[serial], "lifetime-energy"), range)
+			.await
+	}
+
+	/// Read the latest sample. Requires Business Pro or Enterprise.
+	pub async fn site_current_power_flow(&self, site_id: u64) -> Result<site::PowerFlow, Error<C::Error>> {
+		self.get(&format!("sites/{site_id}/power-flow"), ()).await
+	}
+
+	/// Activate a live session. Poll `site_current_power_flow` at the returned interval.
+	/// Requires Business Pro or Enterprise.
+	pub async fn start_live_power_flow(&self, site_id: u64) -> Result<site::LivePowerFlow, Error<C::Error>> {
+		self.fetch(Method::POST, &format!("sites/{site_id}/power-flow"), ()).await
+	}
+
+	async fn get<R: DeserializeOwned>(&self, path: &str, params: impl Serialize) -> Result<R, Error<C::Error>> {
+		self.fetch(Method::GET, path, params).await
+	}
+
+	async fn fetch<R: DeserializeOwned>(&self, method: Method, path: &str, params: impl Serialize) -> Result<R, Error<C::Error>> {
+		let query = serde_urlencoded::to_string(params)?;
+		let uri = if query.is_empty() {
+			format!("{BASE_URL}{path}")
+		} else {
+			format!("{BASE_URL}{path}?{query}")
+		};
+
+		let (header, value) = match &self.credentials {
+			Credentials::FleetKey(key) => (
+				http_adapter::http::header::HeaderName::from_static("x-api-key"),
+				HeaderValue::from_str(key),
+			),
+			Credentials::SiteBearer(token) => (AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {token}"))),
+		};
+		let mut value = value.map_err(|_| Error::InvalidCredential)?;
+		value.set_sensitive(true);
+		let request = Request::builder()
+			.method(method)
+			.uri(uri)
+			.header(header, value)
+			.body(Vec::new())?;
+		let response = self.client.execute(request).await.map_err(Error::HttpRequest)?;
+		if !response.status().is_success() {
+			return Err(Error::Api(Box::new(ApiError::from_response(&response))));
+		}
+		Ok(serde_json::from_slice(response.body())?)
+	}
 }
 
-impl ResponseExt for Response<Vec<u8>> {
-	fn error_for_status<E>(self) -> Result<Self, Error<E>> {
-		let status = self.status();
-		if status.is_client_error() || status.is_server_error() {
-			Err(Error::Api(status, String::from_utf8_lossy(self.body()).into_owned()))
-		} else {
-			Ok(self)
-		}
+/// An empty selection uses the site-wide endpoint. Commas between serials are
+/// the server's list delimiter, so encode the serials individually.
+fn device_path(site_id: u64, device: &str, serials: &[&str], operation: &str) -> String {
+	if serials.is_empty() {
+		format!("sites/{site_id}/{device}/{operation}")
+	} else {
+		let serials = serials
+			.iter()
+			.map(|serial| utf8_percent_encode(serial, NON_ALPHANUMERIC).to_string())
+			.collect::<Vec<_>>()
+			.join(",");
+		format!("sites/{site_id}/{device}/{serials}/{operation}")
 	}
 }
