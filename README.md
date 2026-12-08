@@ -100,17 +100,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-### Migrating from 0.10
-
-See the [migration guide](https://github.com/twistedfall/solaredge/blob/master/MIGRATION.md) for upgrade examples and replacements for every 0.10 client method.
-
-- Use `Credentials::FleetKey` or `Credentials::SiteBearer` with V2 credentials. Homeowners authorize each site using OAuth.
-- Pass a `DateTimeRange` with offset-aware bounds to measurement calls. The client preserves the response offsets and represents missing samples with `None`.
-- Use `site_devices` for inventory or inverter discovery. Use the site-wide or selected-serial telemetry methods for inverter, meter and storage readings. Read device status and lifetime counters through the dedicated methods. V2 inverter telemetry omits raw DC voltage, ground-fault resistance and per-phase measurements.
-- Replace `*_bulk` calls with bounded per-site requests. Keep each result associated with its site ID so a failed site can be handled independently. Use the site's own bearer token for OAuth.
-- Use `site_overview` for a window summary and `site_lifetime_energy` for the production counter. `site_time_frame_energy` sums reported intervals for the requested window. For a live power-flow session, call `start_live_power_flow` and poll `site_current_power_flow` at the reported cadence. This requires Business Pro or Enterprise.
-- Inspect `Error::Api` for the HTTP status, parsed details, request ID and `Retry-After` header. Respect that header for rate limits. A monthly credit-limit response returns 429 without the header and requires waiting for the next billing cycle or changing the tier. [SolarEdge limits](https://api-docs.solaredge.com/docs/developer-platform/pwh8p4k2wtajh-tiers-and-rate-limits)
-
 ### Verification
 
 Run the offline suite with `cargo test`. For a live homeowner check, authorize with a fresh state in `external_id` and export `CLIENT_ID`, `CLIENT_SECRET`, `SOLAREDGE_OAUTH_STATE` and `SOLAREDGE_CALLBACK_QUERY` in your local shell. The callback query is everything after the question mark in the registered redirect URL. It contains a single-use code and should be handled as a secret. The test exchanges the code, reads the authorized site's details, refreshes the token and repeats the read.
