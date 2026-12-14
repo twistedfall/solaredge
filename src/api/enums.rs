@@ -1,226 +1,97 @@
 use serde::{Deserialize, Serialize};
-use serde_repr::Deserialize_repr;
 
-#[derive(Copy, Clone, Debug, Serialize)]
-pub enum SortOrder {
-	#[serde(rename = "ASC")]
-	Ascending,
-	#[serde(rename = "DESC")]
-	Descending,
-}
-
-#[derive(Copy, Clone, Debug, Serialize)]
-pub enum SiteSortBy {
-	/// sort by site name
-	Name,
-	/// sort by site country
-	Country,
-	/// sort by site state
-	State,
-	/// sort by site city
-	City,
-	/// sort by site address
-	Address,
-	/// sort by site zip code
-	Zip,
-	/// sort by site status
-	Status,
-	/// sort by peak power
-	PeakPower,
-	/// sort by installation date
-	InstallationDate,
-	/// sort by amount of alerts
-	Amount,
-	/// sort by alert severity
-	MaxSeverity,
-}
-
-#[derive(Copy, Clone, Debug, Serialize)]
-pub enum FilterSiteStatus {
-	Active,
-	Pending,
-	Disabled,
-	All,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize)]
-pub enum SiteStatus {
-	Active,
-	PendingCommunication,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize, Serialize)]
-pub enum TimeUnit {
-	#[serde(rename = "QUARTER_OF_AN_HOUR")]
-	QuarterOfAnHour,
-	#[serde(rename = "HOUR")]
-	Hour,
-	#[serde(rename = "DAY")]
-	Day,
-	#[serde(rename = "WEEK")]
-	Week,
-	#[serde(rename = "MONTH")]
-	Month,
-	#[serde(rename = "YEAR")]
-	Year,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize, Serialize)]
-pub enum MeterType {
-	/// AC production power meter / inverter production AC power (fallback)
-	Production,
-	/// Consumption meter
-	Consumption,
-	/// virtual self-consumption (calculated)
-	SelfConsumption,
-	/// Export to GRID meter
-	FeedIn,
-	/// Import power from GRID meter
-	Purchased,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MeterForm {
-	/// for a HW meter
-	Physical,
-	/// if calculated by arithmetic between other meters
-	Virtual,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum InverterMode {
-	Off,
-	/// night mode
-	Sleeping,
-	/// pre-production
-	Starting,
-	/// production (Maximum Power Point Tracking)
-	Mppt,
-	/// Forced power reduction
-	Throttled,
-	/// Shutdown procedure
-	ShuttingDown,
-	/// error mode
-	Fault,
-	/// maintenance
-	Standby,
-	/// standby mode lock
-	LockedStdby,
-	/// fire-fighters lock mode
-	LockedFireFighters,
-	/// forced shutdown from server
-	LockedForceShutdown,
-	/// communication timeout
-	LockedCommTimeout,
-	/// inverter self-lock trip
-	LockedInvTrip,
-	/// inverter self-lock on arc detection
-	LockedInvArcDetected,
-	/// inverter lock due to DG mode enable
-	LockedDg,
-	/// inverter lock due to phase imbalance (1ph, Australia only)
-	LockedPhaseBalancer,
-	/// inverter lock due to pre-commissioning
-	LockedPreCommissioning,
-	/// inverter lock due to an undisclosed internal reason
-	LockedInternal,
+pub enum Resolution {
+	QuarterHour,
+	Hour,
+	Day,
+	Week,
+	Month,
+	Year,
+	Total,
 }
 
-#[derive(Copy, Clone, Debug, Deserialize_repr)]
-#[repr(u8)]
-pub enum OperationMode {
-	OnGrid = 0,
-	/// Operating in off-grid mode using PV or battery
-	OffGridWithPvOrBattery = 1,
-	/// Operating in off-grid mode with generator (e.g. diesel) is present
-	OffGridWithGenerator = 2,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PowerResolution {
+	QuarterHour,
+	Hour,
 }
 
-#[derive(Copy, Clone, Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum PowerUnit {
+	W,
+	KW,
+	MW,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum EnergyUnit {
+	Wh,
+	Kwh,
+	Mwh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum SystemUnits {
-	Metrics,
+	Metric,
 	Imperial,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum EnergyUnit {
-	/// watt-hour
-	Wh,
-	#[serde(untagged)]
-	Other(String),
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum PowerUnit {
-	/// watt
-	W,
-	/// kilowatt
-	#[serde(rename = "kW")]
-	Kw,
-	#[serde(untagged)]
-	Other(String),
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub enum Measurer {
-	#[serde(rename = "INVERTER")]
-	Inverter,
-	#[serde(untagged)]
-	Other(String),
-}
-
-#[derive(Copy, Clone, Debug, Deserialize)]
-pub enum PowerFlowElement {
-	#[serde(rename = "GRID")]
-	Grid,
-	Load,
-	#[serde(rename = "PV")]
-	Pv,
-	Storage,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize)]
-pub enum PowerFlowElementStatus {
-	Active,
-	Idle,
-	Inactive,
-	Disabled,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize_repr)]
-#[repr(u8)]
-pub enum BatteryState {
-	Invalid = 0,
-	Standby = 1,
-	ThermalManagement = 2,
-	Enabled = 3,
-	Fault = 4,
-}
-
-#[derive(Copy, Clone, Debug, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum GasEmissionUnit {
-	#[serde(alias = "kg", alias = "Kg")]
-	Kg,
-	#[serde(alias = "lb", alias = "Lb")]
-	Lb,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub enum EquipmentCommunicationMethod {
-	#[serde(rename = "ETHERNET")]
-	Ethernet,
-	#[serde(untagged)]
-	Other(String),
-}
-
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum SensorType {
-	Irradiance,
-	Temperature,
-	#[serde(untagged)]
-	Other(String),
+pub enum DeviceType {
+	Inverter,
+	Battery,
+	BatteryModule,
+	Optimizer,
+	Meter,
+	EvCharger,
+	Bui,
+	Gateway,
+	Sensor,
+	#[serde(other)]
+	Unknown,
+}
+
+impl DeviceType {
+	pub(crate) fn as_str(self) -> &'static str {
+		match self {
+			Self::Inverter => "INVERTER",
+			Self::Battery => "BATTERY",
+			Self::BatteryModule => "BATTERY_MODULE",
+			Self::Optimizer => "OPTIMIZER",
+			Self::Meter => "METER",
+			Self::EvCharger => "EV_CHARGER",
+			Self::Bui => "BUI",
+			Self::Gateway => "GATEWAY",
+			Self::Sensor => "SENSOR",
+			Self::Unknown => "UNKNOWN",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeterType {
+	Production,
+	Consumption,
+	Import,
+	Export,
+	ExternalProduction,
+}
+
+impl MeterType {
+	pub(crate) fn as_str(self) -> &'static str {
+		match self {
+			Self::Production => "PRODUCTION",
+			Self::Consumption => "CONSUMPTION",
+			Self::Import => "IMPORT",
+			Self::Export => "EXPORT",
+			Self::ExternalProduction => "EXTERNAL_PRODUCTION",
+		}
+	}
 }
